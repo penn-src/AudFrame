@@ -13,7 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.0.0-0A6BE8?style=flat-square" alt="Version" />
+  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Version-v1.0.0-0A6BE8?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Download-GitHub_Releases-0A6BE8?style=flat-square&logo=github&logoColor=white" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-22C55E?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/Platform-Android_8.0+_(API_26--35)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
@@ -97,7 +98,12 @@ flowchart LR
 
 ---
 
-## 🚀 Quick Start & BYOK Setup
+## 🚀 Download & BYOK Setup
+
+### 📦 Download APK
+Get the latest signed Android APK (`Android 8.0+` / `API 26–35`) directly from **[GitHub Releases](https://github.com/penn-src/AudFrame/releases)**:
+
+- 🔗 Release Page: https://github.com/penn-src/AudFrame/releases
 
 ### Option 1: Free Out-of-the-Box Experience (Offline ASR + Offline Fixture)
 1. Open **Settings → API & Mode** and download the free on-device `SenseVoice-Small` ASR model (~226 MB, resumable).

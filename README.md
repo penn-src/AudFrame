@@ -13,7 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.0.0-0A6BE8?style=flat-square" alt="Version" />
+  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Version-v1.0.0-0A6BE8?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Download-GitHub_Releases-0A6BE8?style=flat-square&logo=github&logoColor=white" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-22C55E?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/Platform-Android_8.0+_(API_26--35)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
@@ -97,7 +98,12 @@ flowchart LR
 
 ---
 
-## 🚀 快速上手与 BYOK 配置
+## 🚀 下载安装与 BYOK 配置
+
+### 📦 获取安装包（APK 下载）
+前往 **[GitHub Releases](https://github.com/penn-src/AudFrame/releases)** 下载最新版签名安装包（`Android 8.0+` / `API 26–35`）：
+
+- 🔗 官方下载地址：https://github.com/penn-src/AudFrame/releases
 
 ### 方式一：零配置开箱体验（免费离线转写 + 离线模拟模式）
 1. 安装 APK 后，进入 **设置 → API 接入与模式**，在「语音转文字」卡片点击下载免费离线模型 `SenseVoice-Small`（约 226 MB，支持断点续传）；
