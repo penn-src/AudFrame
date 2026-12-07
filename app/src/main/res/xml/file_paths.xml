@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  M4.2 ZIP share: expose ONLY cacheDir/exports/ so a shared .zip can be read by the chosen app.
+  Minimal-privilege FileProvider scope; nothing else in cache or files is reachable through it.
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="exports"
+        path="exports/" />
+</paths>
