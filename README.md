@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Version-v1.0.0-0A6BE8?style=flat-square" alt="Version" /></a>
+  <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Version-v1.0.1-0A6BE8?style=flat-square" alt="Version" /></a>
   <a href="https://github.com/penn-src/AudFrame/releases"><img src="https://img.shields.io/badge/Download-GitHub_Releases-0A6BE8?style=flat-square&logo=github&logoColor=white" alt="Download APK" /></a>
   <img src="https://img.shields.io/badge/License-Apache_2.0-22C55E?style=flat-square" alt="License" />
   <img src="https://img.shields.io/badge/Platform-Android_8.0+_(API_26--35)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Platform" />
