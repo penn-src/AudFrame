@@ -5,6 +5,10 @@ import com.audframe.core.ai.http.AiClientException
 import com.audframe.core.ai.http.AiErrorType
 import com.audframe.core.ai.http.RetryPolicy
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -265,6 +269,174 @@ class OpenAiClientsTest {
         assertEquals(0, server.requestCount)
     }
 
+    @Test
+    fun `vision system prompt includes json schema and all required fields`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"{\"summary\":\"黑板推导\",\"extractedMarkdown\":\"x=1\",\"extractedTerms\":[\"微积分\"]}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            OpenAiVisionClient(config, secret, client(), fastRetry)
+                .analyzePhoto(image.absolutePath, "请重点提取黑板上的数学推导")
+                .getOrThrow()
+            val body = server.takeRequest().body.readUtf8()
+            val root = Json.parseToJsonElement(body).jsonObject
+            val systemContent = root["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonPrimitive.content
+            assertTrue(systemContent.contains("请重点提取黑板上的数学推导"))
+            assertTrue(systemContent.contains("json", ignoreCase = true))
+            assertTrue(systemContent.contains("summary"))
+            assertTrue(systemContent.contains("extractedMarkdown"))
+            assertTrue(systemContent.contains("extractedTerms"))
+            assertTrue(systemContent.contains("errorDiagnosis"))
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision falls back without response_format when provider rejects with 422`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":{"message":"unprocessable response_format"}}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"{\"summary\":\"422降级成功\",\"extractedMarkdown\":\"内容\"}"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val response = OpenAiVisionClient(config, secret, client(), fastRetry)
+                .analyzePhoto(image.absolutePath, "s")
+                .getOrThrow()
+            assertEquals("422降级成功", response.result.summary)
+            assertEquals(2, server.requestCount)
+            assertTrue(server.takeRequest().body.readUtf8().contains("response_format"))
+            assertFalse(server.takeRequest().body.readUtf8().contains("response_format"))
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision parses json preceded by chinese preamble fence or thinking tags`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"好的，以下是图片分析结果：\n```json\n{\"summary\":\"导数与极限\",\"extractedMarkdown\":\"内容包含 {花括号} 与 \\\"引号\\\"\",\"extractedTerms\":[\"导数\"]}\n```\n希望有帮助。"}}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"<think>先观察图片中的公式和文字，准备输出 JSON。</think>\n{\"summary\":\"推理模型结果\",\"extractedMarkdown\":\"## 笔记\",\"extractedTerms\":[\"公式\"]}"}}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"游离思考前缀\n</THINK>\n{\"summary\":\"游离标签结果\",\"extractedMarkdown\":\"正文\"}"}}]}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val vision = OpenAiVisionClient(config, secret, client(), fastRetry)
+            val r1 = vision.analyzePhoto(image.absolutePath, "s").getOrThrow().result
+            assertEquals("导数与极限", r1.summary)
+            assertEquals("内容包含 {花括号} 与 \"引号\"", r1.extractedMarkdown)
+            assertEquals(listOf("导数"), r1.extractedTerms)
+
+            val r2 = vision.analyzePhoto(image.absolutePath, "s").getOrThrow().result
+            assertEquals("推理模型结果", r2.summary)
+            assertEquals("## 笔记", r2.extractedMarkdown)
+
+            val r3 = vision.analyzePhoto(image.absolutePath, "s").getOrThrow().result
+            assertEquals("游离标签结果", r3.summary)
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision parses multimodal array choices content`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":[{"type":"text","text":"{\"summary\":\"数组分片响应\","},{"type":"text","text":"\"extractedMarkdown\":\"分片内容\",\"extractedTerms\":[\"多模态\"]}"}]}}]}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val result = OpenAiVisionClient(config, secret, client(), fastRetry)
+                .analyzePhoto(image.absolutePath, "s")
+                .getOrThrow()
+                .result
+            assertEquals("数组分片响应", result.summary)
+            assertEquals("分片内容", result.extractedMarkdown)
+            assertEquals(listOf("多模态"), result.extractedTerms)
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision maps snake_case fields comma terms string and missing summary`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"{\"extracted_markdown\":\"# 微积分板书\\n核心结论：极限存在。\",\"extracted_terms\":\"泰勒展开，洛必达法则、拉格朗日;傅里叶\",\"error_diagnosis\":\"   \"}"}}]}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val result = OpenAiVisionClient(config, secret, client(), fastRetry)
+                .analyzePhoto(image.absolutePath, "s")
+                .getOrThrow()
+                .result
+            assertTrue(result.summary.isNotBlank())
+            assertTrue(result.summary.contains("微积分板书"))
+            assertTrue(result.extractedMarkdown.contains("核心结论"))
+            assertEquals(listOf("泰勒展开", "洛必达法则", "拉格朗日", "傅里叶"), result.extractedTerms)
+            assertNull(result.errorDiagnosis)
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision degrades gracefully to markdown text when provider returns non-json prose`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"content":"<think>用户需要总结黑板</think>\n# 高等数学课堂板书\n- 本节课主要讲解了 **泰勒公式** 与 **麦克劳林展开**。\n- 重点注意 `余项估计` 的收敛条件。"}}]}""",
+            ),
+        )
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val result = OpenAiVisionClient(config, secret, client(), fastRetry)
+                .analyzePhoto(image.absolutePath, "s")
+                .getOrThrow()
+                .result
+            assertEquals("高等数学课堂板书", result.summary)
+            assertTrue(result.extractedMarkdown.contains("# 高等数学课堂板书"))
+            assertFalse(result.extractedMarkdown.contains("<think>"))
+            assertTrue(result.extractedTerms.containsAll(listOf("泰勒公式", "麦克劳林展开")))
+            assertNull(result.errorDiagnosis)
+        } finally {
+            image.delete()
+        }
+    }
+
+    @Test
+    fun `vision rejects empty response and html gateway error page as non retryable parse error`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"   "}}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"<html><body>502 Bad Gateway</body></html>"}}]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"choices":[{"message":{"content":"<think>thinking</think>\n<!DOCTYPE html><html><body>Error</body></html>"}}]}"""))
+        val image = File.createTempFile("audframe_vision", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val vision = OpenAiVisionClient(config, secret, client(), fastRetry)
+            repeat(3) {
+                val err = assertThrowsAi { vision.analyzePhoto(image.absolutePath, "s").getOrThrow() }
+                assertEquals(AiErrorType.NON_RETRYABLE_PARSE, err.errorType)
+            }
+        } finally {
+            image.delete()
+        }
+    }
+
     // ------------------------------------------------------------------ ASR
 
     @Test
@@ -450,6 +622,21 @@ class OpenAiClientsTest {
         assertFalse(llm.toString().contains(secret))
         assertFalse(vision.toString().contains(secret))
         assertFalse(asr.toString().contains(secret))
+    }
+
+    @Test
+    fun `default http client uses generous timeouts for llm vision and asr`() {
+        val llm = OpenAiLlmClient(config, secret)
+        val vision = OpenAiVisionClient(config, secret)
+        val asr = OpenAiAsrClient(config, secret)
+
+        listOf(llm, vision, asr).forEach { client ->
+            val okHttp = client.http.client
+            assertTrue(okHttp.connectTimeoutMillis >= 20_000, "${client.javaClass.simpleName} connectTimeoutMillis=${okHttp.connectTimeoutMillis}")
+            assertTrue(okHttp.writeTimeoutMillis >= 60_000, "${client.javaClass.simpleName} writeTimeoutMillis=${okHttp.writeTimeoutMillis}")
+            assertTrue(okHttp.readTimeoutMillis >= 120_000, "${client.javaClass.simpleName} readTimeoutMillis=${okHttp.readTimeoutMillis}")
+            assertTrue(okHttp.callTimeoutMillis >= 180_000, "${client.javaClass.simpleName} callTimeoutMillis=${okHttp.callTimeoutMillis}")
+        }
     }
 
     /** JUnit 5 `assertThrows` cannot wrap a suspend call; this captures the typed exception instead. */

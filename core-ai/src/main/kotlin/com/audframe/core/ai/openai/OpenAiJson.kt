@@ -28,17 +28,29 @@ internal object OpenAiJson {
         null
     }
 
-    /** `choices[0].message.content` as a string; null when the shape is unexpected. */
-    fun firstContent(root: JsonObject): String? = root["choices"]
-        ?.let { it as? JsonArray }
-        ?.firstOrNull()
-        ?.let { it as? JsonObject }
-        ?.get("message")
-        ?.let { it as? JsonObject }
-        ?.get("content")
-        .let { it as? JsonPrimitive }
-        .takeIf { it?.isString == true }
-        ?.content
+    /** `choices[0].message.content` as a string, including multimodal text-part arrays; null when missing or empty. */
+    fun firstContent(root: JsonObject): String? {
+        val content = root["choices"]
+            ?.let { it as? JsonArray }
+            ?.firstOrNull()
+            ?.let { it as? JsonObject }
+            ?.get("message")
+            ?.let { it as? JsonObject }
+            ?.get("content")
+            ?: return null
+        if (content is JsonPrimitive && content.isString) return content.content
+        if (content is JsonArray) {
+            val parts = content.mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val text = obj["text"]?.let { asStringOrNull(it) }
+                    ?: obj["content"]?.let { asStringOrNull(it) }
+                text?.takeIf { it.isNotEmpty() }
+            }
+            if (parts.isEmpty()) return null
+            return parts.joinToString("")
+        }
+        return null
+    }
 
     fun parseUsage(root: JsonObject): TokenUsage {
         val usage = root["usage"] as? JsonObject ?: return TokenUsage()
@@ -70,11 +82,101 @@ internal object OpenAiJson {
     private val JsonPrimitive.floatOrNullValue: Float?
         get() = content.toFloatOrNull()
 
-    /** Strips a leading/trailing ```json fence that some providers wrap around JSON content. */
+    private val THINK_BLOCK_REGEX = Regex("(?is)<think>.*?</think>")
+    private val FENCE_BLOCK_REGEX = Regex("(?is)```(?:(?:json|markdown|md|txt|text)[ \\t]+|[a-z0-9_-]+[ \\t]*\\r?\\n|\\r?\\n)?(.*?)\\s*```")
+    private val FENCE_OPEN_LINE_REGEX = Regex("(?is)^```(?:(?:json|markdown|md|txt|text)[ \\t]+|[a-z0-9_-]+[ \\t]*\\r?\\n|\\r?\\n)?")
+
+    /** Strips `<think>...</think>` blocks (and any stray prefix ending at `</think>`), case-insensitively. */
+    fun stripThinkingTags(text: String): String {
+        var s = THINK_BLOCK_REGEX.replace(text, "")
+        val strayClose = s.lastIndexOf("</think>", ignoreCase = true)
+        if (strayClose >= 0) {
+            s = s.substring(strayClose + "</think>".length)
+        }
+        return s.trim()
+    }
+
+    /**
+     * Extracts the first valid JSON object string from [text]:
+     * 1. Strips `<think>` tags and trims whitespace.
+     * 2. Prefers any ```json / ``` fenced block anywhere in the text.
+     * 3. Falls back to direct parse or a quote/escape-aware balanced `{ ... }` scanner.
+     */
+    fun extractJsonObjectCandidate(text: String): String? {
+        val stripped = stripThinkingTags(text)
+        if (stripped.isEmpty()) return null
+
+        if (stripped.contains("```")) {
+            for (match in FENCE_BLOCK_REGEX.findAll(stripped)) {
+                val inner = match.groupValues[1].trim()
+                if (inner.isEmpty()) continue
+                if (parseElement(inner) is JsonObject) return inner
+                scanBalancedJsonObject(inner)?.let { return it }
+            }
+            val fenceStart = findPreferredFenceStart(stripped)
+            if (fenceStart >= 0) {
+                val afterOpen = stripFenceOpenTag(stripped.substring(fenceStart))
+                val lastFence = afterOpen.lastIndexOf("```")
+                val region = if (lastFence > 0) afterOpen.substring(0, lastFence) else afterOpen
+                scanBalancedJsonObject(region.trim())?.let { return it }
+            }
+        }
+
+        if (parseElement(stripped) is JsonObject) return stripped
+        return scanBalancedJsonObject(stripped)
+    }
+
+    private fun findPreferredFenceStart(text: String): Int {
+        val jsonFence = Regex("(?i)```json\\b").find(text)?.range?.first
+        return jsonFence ?: text.indexOf("```")
+    }
+
+    private fun stripFenceOpenTag(text: String): String =
+        FENCE_OPEN_LINE_REGEX.replaceFirst(text, "")
+
+    private fun scanBalancedJsonObject(source: String): String? {
+        var i = 0
+        while (i < source.length) {
+            if (source[i] == '{') {
+                var depth = 0
+                var inString = false
+                var escaped = false
+                for (k in i until source.length) {
+                    val c = source[k]
+                    if (inString) {
+                        if (escaped) {
+                            escaped = false
+                        } else if (c == '\\') {
+                            escaped = true
+                        } else if (c == '"') {
+                            inString = false
+                        }
+                    } else {
+                        when (c) {
+                            '"' -> inString = true
+                            '{' -> depth++
+                            '}' -> {
+                                depth--
+                                if (depth == 0) {
+                                    val candidate = source.substring(i, k + 1)
+                                    if (parseElement(candidate) is JsonObject) return candidate
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    /** Strips an outer markdown code fence (e.g. ```json ... ``` or ```markdown ... ```). */
     fun stripCodeFence(text: String): String {
         var s = text.trim()
         if (!s.startsWith("```")) return s
-        s = s.removePrefix("```json").removePrefix("```JSON").removePrefix("```").trim()
+        s = FENCE_OPEN_LINE_REGEX.replaceFirst(s, "").trim()
         if (s.endsWith("```")) s = s.removeSuffix("```").trim()
         return s
     }
