@@ -340,6 +340,8 @@
     <string name="detail_note_regenerate_title">Choose a note template</string>
     <string name="detail_note_regenerate_body">Reuses 100% of the completed vision analyses and transcript; only the note is regenerated.</string>
     <string name="detail_note_regenerating">Regenerating note…</string>
+    <string name="detail_note_generating_in_progress">Processing AI note…</string>
+    <string name="detail_pipeline_enqueued">Queued — waiting for network or retry…</string>
     <string name="detail_note_math_copy">Copy LaTeX</string>
     <string name="detail_note_math_copied">LaTeX copied to clipboard</string>
     <string name="detail_note_photo_open">View full-resolution photo</string>

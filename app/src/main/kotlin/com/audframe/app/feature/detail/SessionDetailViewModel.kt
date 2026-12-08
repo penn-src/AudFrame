@@ -25,6 +25,7 @@ import com.audframe.core.domain.storage.ArchiveEligibility
 import com.audframe.core.domain.storage.AudioArchivePolicy
 import com.audframe.app.playback.PlaybackState
 import com.audframe.app.playback.SessionPlaybackController
+import com.audframe.core.ai.http.AiClientException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -211,6 +212,7 @@ class SessionDetailViewModel(
                 _uiState.update { it.copy(archiveConfirm = null) }
             }
             SessionDetailUiEvent.ConfirmArchiveAudio -> confirmArchiveAudio(sessionId)
+            SessionDetailUiEvent.CancelPipeline -> cancelPipeline(sessionId)
         }
     }
 
@@ -365,14 +367,16 @@ class SessionDetailViewModel(
                 val result = withContext(ioDispatcher) { dataSourceFactory.create(sessionId).askQuestion(listOf(sessionId), question) }
                 if (targetSessionId.value != sessionId) return@launch
                 _uiState.update { it.copy(isAskingQa = false) }
-                result.onFailure { _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.qa_failed)) }
+                result.onFailure { error ->
+                    _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.qa_failed, sanitizeErrorDetail(error)))
+                }
             } catch (e: CancellationException) {
                 if (targetSessionId.value == sessionId) _uiState.update { it.copy(isAskingQa = false) }
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (targetSessionId.value != sessionId) return@launch
                 _uiState.update { it.copy(isAskingQa = false) }
-                _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.qa_failed))
+                _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.qa_failed, sanitizeErrorDetail(e)))
             }
         }
     }
@@ -406,22 +410,65 @@ class SessionDetailViewModel(
             val source = dataSourceFactory.create(sessionId)
             if (hasTranscript) {
                 source.regenerateSummary(sessionId, presetId)
-            } else {                launch {
+            } else {
+                launch {
                     try {
                         source.runFullPipeline(sessionId, presetId)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.detail_message_regenerate_failed))
+                    } catch (e: Exception) {
+                        _effects.tryEmit(
+                            SessionDetailUiEffect.ShowMessage(
+                                R.string.detail_message_regenerate_failed,
+                                sanitizeErrorDetail(e),
+                            ),
+                        )
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.detail_message_regenerate_failed))
+        } catch (e: Exception) {
+            _effects.tryEmit(
+                SessionDetailUiEffect.ShowMessage(
+                    R.string.detail_message_regenerate_failed,
+                    sanitizeErrorDetail(e),
+                ),
+            )
         }
     }
+
+    private fun cancelPipeline(sessionId: String) {
+        val source = dataSourceFactory.create(sessionId)
+        source.cancelPipeline(sessionId)
+        val currentSession = _uiState.value.session
+        if (currentSession?.id == sessionId && currentSession.status == SessionStatus.PROCESSING) {
+            val restoredStatus = if (currentSession.activeNoteId != null || _uiState.value.notes.isNotEmpty()) {
+                SessionStatus.COMPLETED
+            } else {
+                SessionStatus.RECORDED
+            }
+            _uiState.update { state ->
+                state.copy(
+                    session = state.session?.takeIf { it.id == sessionId }?.copy(status = restoredStatus),
+                )
+            }
+        }
+        launch {
+            try {
+                withContext(ioDispatcher) {
+                    source.restoreStatusAfterPipelineCancel(sessionId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort status recovery after cancelling a queued/running pipeline.
+            }
+        }
+    }
+
+    private fun sanitizeErrorDetail(error: Throwable): String? =
+        error.message?.let(AiClientException::sanitize)?.takeIf(String::isNotBlank)
 
     private fun saveSegmentEdit(sessionId: String, newText: String) {
         val segment = _uiState.value.editingSegment ?: return
@@ -466,13 +513,25 @@ class SessionDetailViewModel(
                 _uiState.update { it.copy(analyzingPhotoIds = it.analyzingPhotoIds - anchorId) }
                 result.fold(
                     onSuccess = { },
-                    onFailure = { _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.detail_message_photo_analysis_failed)) },
+                    onFailure = { error ->
+                        _effects.tryEmit(
+                            SessionDetailUiEffect.ShowMessage(
+                                R.string.detail_message_photo_analysis_failed,
+                                sanitizeErrorDetail(error),
+                            ),
+                        )
+                    },
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _uiState.update { it.copy(analyzingPhotoIds = it.analyzingPhotoIds - anchorId) }
-                _effects.tryEmit(SessionDetailUiEffect.ShowMessage(R.string.detail_message_photo_analysis_failed))
+                _effects.tryEmit(
+                    SessionDetailUiEffect.ShowMessage(
+                        R.string.detail_message_photo_analysis_failed,
+                        sanitizeErrorDetail(e),
+                    ),
+                )
             }
         }
     }
@@ -581,6 +640,20 @@ class DefaultSessionDetailDataSource(
 
     override suspend fun archiveSessionAudio(sessionId: String) =
         container.audioArchiveUseCase.archiveSessionAudio(sessionId)
+
+    override fun cancelPipeline(sessionId: String) {
+        container.sessionPipelineManager.cancel(sessionId)
+    }
+
+    override suspend fun restoreStatusAfterPipelineCancel(sessionId: String) {
+        val session = container.database.sessionDao().getById(sessionId) ?: return
+        if (session.status == SessionStatus.PROCESSING.name) {
+            val hasNotes = session.activeNoteId != null ||
+                container.database.noteDocumentDao().getBySession(sessionId).isNotEmpty()
+            val restored = if (hasNotes) SessionStatus.COMPLETED else SessionStatus.RECORDED
+            container.database.sessionDao().updateStatus(sessionId, restored.name)
+        }
+    }
 
     override val pipelineState: Flow<PipelineCardSnapshot?> =
         container.sessionPipelineManager.observeWorkState(sessionId).map { info ->

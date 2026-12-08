@@ -120,7 +120,7 @@ class SessionPipelineRunner(
         AiErrorType.RETRYABLE_RATE_LIMIT, AiErrorType.RETRYABLE_SERVER, AiErrorType.RETRYABLE_NETWORK -> {
             // Keep every completed node cached; the Worker will retry and resume from them.
             database.sessionDao().updateStatus(sessionId, SessionStatus.RECORDED.name)
-            PipelineOutcome.Retryable
+            PipelineOutcome.Retryable(error.safeMessage)
         }
         else -> {
             markSessionFailed(sessionId)
@@ -165,9 +165,21 @@ class SessionPipelineRunner(
                 }
             }.awaitAll()
         }
-        // Surface the first failure once every sibling has drained so completed photos stay cached.
-        failures.firstOrNull()?.let { throw it }
+        // Prioritize non-retryable failures once every sibling has drained so permanent errors aren't masked by timeouts.
+        selectPrimaryVisionFailure(failures)?.let { throw it }
     }
+
+    private fun selectPrimaryVisionFailure(failures: List<Throwable>): Throwable? {
+        if (failures.isEmpty()) return null
+        return failures.firstOrNull { !isRetryableVisionError(it) } ?: failures.first()
+    }
+
+    private fun isRetryableVisionError(error: Throwable): Boolean =
+        error is AiClientException && (
+            error.errorType == AiErrorType.RETRYABLE_RATE_LIMIT ||
+                error.errorType == AiErrorType.RETRYABLE_SERVER ||
+                error.errorType == AiErrorType.RETRYABLE_NETWORK
+            )
 
     private suspend fun processPhoto(sessionId: String, anchor: MediaAnchor, burstSizes: Map<String?, Int>) {
         var tempPath: String? = null

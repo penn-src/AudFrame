@@ -17,6 +17,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /** Common plumbing shared by the three OpenAI-compatible clients. */
 abstract class BaseOpenAiClient internal constructor(
@@ -25,7 +26,7 @@ abstract class BaseOpenAiClient internal constructor(
     httpClient: OkHttpClient?,
     retryPolicy: RetryPolicy,
 ) {
-    val http = OpenAiHttp(httpClient ?: OkHttpClient(), retryPolicy)
+    val http = OpenAiHttp(httpClient ?: defaultAiHttpClient(), retryPolicy)
     val baseUrl: String get() = config.baseUrl.trim().trimEnd('/')
 
     protected fun requireApiKey() {
@@ -49,6 +50,15 @@ abstract class BaseOpenAiClient internal constructor(
         Result.failure(e)
     } catch (e: Exception) {
         Result.failure(AiClientException(AiErrorType.NON_RETRYABLE_PARSE, null, e.message?.let(AiClientException::sanitize) ?: "Unexpected failure"))
+    }
+
+    internal companion object {
+        internal fun defaultAiHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(180, TimeUnit.SECONDS)
+            .build()
     }
 }
 

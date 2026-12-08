@@ -112,10 +112,10 @@ fun NoteTab(
         }
         val pipelineActive = state.pipelineState?.state == "ENQUEUED" || state.pipelineState?.state == "RUNNING"
         if (pipelineActive) {
-            item(key = "note-pipeline", contentType = "pipeline") { PipelineProgressRow(state) }
+            item(key = "note-pipeline", contentType = "pipeline") { PipelineProgressRow(state, onEvent) }
         }
         if (state.notes.isEmpty() || state.activeNote == null) {
-            item(key = "note-empty", contentType = "empty") { NoteEmptyState(onEvent) }
+            item(key = "note-empty", contentType = "empty") { NoteEmptyState(pipelineActive, onEvent) }
             return@LazyColumn
         }
         val sessionId = state.session?.id.orEmpty()
@@ -312,23 +312,45 @@ private fun NoteVersionBar(state: SessionDetailUiState, onEvent: (SessionDetailU
 }
 
 @Composable
-private fun PipelineProgressRow(state: SessionDetailUiState) {
+private fun PipelineProgressRow(state: SessionDetailUiState, onEvent: (SessionDetailUiEvent) -> Unit) {
     val pipeline = state.pipelineState ?: return
     LiquidGlassCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = AudFrameSpacing.cardPadding, vertical = 14.dp)) {
             val stage = pipeline.stageLabelRes?.let { stringResource(it) } ?: ""
-            Text(
-                text = if (pipeline.total > 0) {
-                    stringResource(R.string.pipeline_status_processing, stage, pipeline.completed, pipeline.total)
-                } else {
-                    stringResource(R.string.detail_note_regenerating)
-                },
-                style = AudFrameTabularStyle,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (pipeline.total > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when {
+                        pipeline.state == "ENQUEUED" -> stringResource(R.string.detail_pipeline_enqueued)
+                        pipeline.total > 0 -> stringResource(R.string.pipeline_status_processing, stage, pipeline.completed, pipeline.total)
+                        else -> stringResource(R.string.detail_note_regenerating)
+                    },
+                    style = AudFrameTabularStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onEvent(SessionDetailUiEvent.CancelPipeline) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.pipeline_action_cancel),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (pipeline.state == "RUNNING" && pipeline.total > 0) {
                 LinearProgressIndicator(
                     progress = { (pipeline.completed.toFloat() / pipeline.total).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+            } else {
+                LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
             }
@@ -337,7 +359,7 @@ private fun PipelineProgressRow(state: SessionDetailUiState) {
 }
 
 @Composable
-private fun NoteEmptyState(onEvent: (SessionDetailUiEvent) -> Unit) {
+private fun NoteEmptyState(pipelineActive: Boolean, onEvent: (SessionDetailUiEvent) -> Unit) {
     LiquidGlassCard(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -358,10 +380,15 @@ private fun NoteEmptyState(onEvent: (SessionDetailUiEvent) -> Unit) {
             )
             FilledTonalButton(
                 onClick = { onEvent(SessionDetailUiEvent.OpenRegenerateDialog) },
+                enabled = !pipelineActive,
                 shape = RoundedCornerShape(AudFrameShapes.capsule),
                 modifier = Modifier.padding(top = 16.dp),
             ) {
-                Text(stringResource(R.string.detail_note_generate_first))
+                Text(
+                    stringResource(
+                        if (pipelineActive) R.string.detail_note_generating_in_progress else R.string.detail_note_generate_first,
+                    ),
+                )
             }
         }
     }

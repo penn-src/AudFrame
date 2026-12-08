@@ -10,7 +10,7 @@ import com.audframe.core.data.db.AudFrameDatabase
 /** Result of a pipeline run; explicit so the Worker can decide `Result.retry()` vs failure. */
 sealed interface PipelineOutcome {
     data object Completed : PipelineOutcome
-    data object Retryable : PipelineOutcome
+    data class Retryable(val reason: String = "") : PipelineOutcome
 
     /** Non-retryable failure; the session is marked FAILED but completed nodes stay cached. */
     data class Failed(val reason: String) : PipelineOutcome

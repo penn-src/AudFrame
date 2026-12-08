@@ -49,8 +49,9 @@ object SessionPipelineWork {
 }
 
 /**
- * WorkManager façade: one unique work per session (APPEND_OR_REPLACE keeps a re-run after a
- * cancellation idempotent). Offline Fixture mode needs no network; live BYOK requests it.
+ * WorkManager façade: one unique work per session (REPLACE ensures a manual re-run cancels any
+ * stale/backed-off retry work and starts immediately). Offline Fixture mode needs no network;
+ * live BYOK requests it.
  */
 class SessionPipelineManager(private val workManager: WorkManager) {
 
@@ -66,7 +67,7 @@ class SessionPipelineManager(private val workManager: WorkManager) {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(SessionPipelineWork.uniqueName(sessionId))
             .build()
-        return workManager.enqueueUniqueWork(SessionPipelineWork.uniqueName(sessionId), ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        return workManager.enqueueUniqueWork(SessionPipelineWork.uniqueName(sessionId), ExistingWorkPolicy.REPLACE, request)
     }
 
     fun enqueueSummaryRegeneration(sessionId: String, presetId: String, requiresNetwork: Boolean): androidx.work.Operation {
@@ -82,7 +83,7 @@ class SessionPipelineManager(private val workManager: WorkManager) {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(SessionPipelineWork.uniqueName(sessionId))
             .build()
-        return workManager.enqueueUniqueWork(SessionPipelineWork.uniqueName(sessionId), ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        return workManager.enqueueUniqueWork(SessionPipelineWork.uniqueName(sessionId), ExistingWorkPolicy.REPLACE, request)
     }
 
     fun cancel(sessionId: String) {

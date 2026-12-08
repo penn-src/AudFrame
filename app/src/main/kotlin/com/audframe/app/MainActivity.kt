@@ -641,24 +641,12 @@ private fun AudFrameScaffoldShell(
                     )
                 }
                 is RecordingDebugUiEffect.ShowPipelineError -> {
-                    feedbackSheet = if (effect.message.contains(LocalSherpaAsrClient.ERROR_MODEL_MISSING)) {
-                        buildLocalAsrModelMissingFeedback(context, navigateToLocalAsrDownload)
-                    } else {
-                        AppFeedbackSheetState(
-                            severity = FeedbackSeverity.ERROR,
-                            title = context.getString(R.string.feedback_pipeline_error_title),
-                            summary = context.getString(R.string.feedback_pipeline_error_summary),
-                            details = listOfNotNull(
-                                effect.message.takeIf(String::isNotBlank),
-                                context.getString(R.string.feedback_pipeline_error_hint),
-                            ),
-                            primaryAction = FeedbackAction(
-                                label = context.getString(R.string.feedback_action_go_api_settings),
-                                onClick = navigateToApiSettings,
-                            ),
-                            dismissLabel = context.getString(R.string.feedback_action_later),
-                        )
-                    }
+                    feedbackSheet = buildPipelineErrorFeedback(
+                        context = context,
+                        message = effect.message,
+                        onGoApiSettings = navigateToApiSettings,
+                        onGoDownloadLocalAsr = navigateToLocalAsrDownload,
+                    )
                 }
                 is RecordingDebugUiEffect.ShowSnackbar -> {
                     val message = if (effect.arg != null) {
@@ -973,27 +961,33 @@ private fun AudFrameScaffoldShell(
             // composed underneath so playback remains available while reading. One Activity-scoped VM is
             // retargeted via openSession(); `visible` drives the enter/exit transition.
             val detailState by sessionDetailViewModel.uiState.collectAsStateWithLifecycle()
-            var shownDetailMissingModelSessionId by remember { mutableStateOf<String?>(null) }
+            val shownDetailPipelineErrors = remember { mutableMapOf<String, String>() }
             LaunchedEffect(openedSessionId, detailState.pipelineState) {
-                val activeId = openedSessionId
+                val activeId = openedSessionId ?: return@LaunchedEffect
                 val pipeline = detailState.pipelineState
-                if (activeId == null || pipeline?.state != "FAILED") {
-                    if (activeId == null || pipeline?.state == "RUNNING" || pipeline?.state == "ENQUEUED" || pipeline?.state == "SUCCEEDED") {
-                        shownDetailMissingModelSessionId = null
+                when (pipeline?.state) {
+                    "RUNNING", "ENQUEUED", "SUCCEEDED", "CANCELLED" -> {
+                        shownDetailPipelineErrors.remove(activeId)
                     }
-                } else if (
-                    pipeline.error?.contains(LocalSherpaAsrClient.ERROR_MODEL_MISSING) == true &&
-                    shownDetailMissingModelSessionId != activeId
-                ) {
-                    shownDetailMissingModelSessionId = activeId
-                    feedbackSheet = buildLocalAsrModelMissingFeedback(context, navigateToLocalAsrDownload)
+                    "FAILED" -> {
+                        val errorKey = pipeline.error?.takeIf(String::isNotBlank) ?: UNKNOWN_PIPELINE_ERROR_KEY
+                        if (shownDetailPipelineErrors[activeId] != errorKey) {
+                            shownDetailPipelineErrors[activeId] = errorKey
+                            feedbackSheet = buildPipelineErrorFeedback(
+                                context = context,
+                                message = pipeline.error,
+                                onGoApiSettings = navigateToApiSettings,
+                                onGoDownloadLocalAsr = navigateToLocalAsrDownload,
+                            )
+                        }
+                    }
                 }
             }
             LaunchedEffect(sessionDetailViewModel) {
                 sessionDetailViewModel.effects.collect { effect ->
                     when (effect) {
                         is SessionDetailUiEffect.ShowMessage -> {
-                            feedbackSheet = buildSessionDetailErrorFeedback(context, effect.messageRes)
+                            feedbackSheet = buildSessionDetailErrorFeedback(context, effect.messageRes, effect.detail)
                         }
                         is SessionDetailUiEffect.ArchiveBlocked -> {
                             feedbackSheet = buildArchiveBlockedFeedback(context, effect.reason, navigateToRecordingTab)
@@ -1313,6 +1307,33 @@ internal fun shouldInterceptMissingLocalAsrModel(
         asrEngine == StoredAiSettings.ASR_ENGINE_LOCAL_SHERPA &&
         !isModelReady
 
+private fun buildPipelineErrorFeedback(
+    context: Context,
+    message: String?,
+    onGoApiSettings: () -> Unit,
+    onGoDownloadLocalAsr: () -> Unit,
+): AppFeedbackSheetState {
+    if (message != null && message.contains(LocalSherpaAsrClient.ERROR_MODEL_MISSING)) {
+        return buildLocalAsrModelMissingFeedback(context, onGoDownloadLocalAsr)
+    }
+    return AppFeedbackSheetState(
+        severity = FeedbackSeverity.ERROR,
+        title = context.getString(R.string.feedback_pipeline_error_title),
+        summary = context.getString(R.string.feedback_pipeline_error_summary),
+        details = listOfNotNull(
+            message?.takeIf(String::isNotBlank),
+            context.getString(R.string.feedback_pipeline_error_hint),
+        ),
+        primaryAction = FeedbackAction(
+            label = context.getString(R.string.feedback_action_go_api_settings),
+            onClick = onGoApiSettings,
+        ),
+        dismissLabel = context.getString(R.string.feedback_action_later),
+    )
+}
+
+private const val UNKNOWN_PIPELINE_ERROR_KEY = "__unknown_pipeline_error__"
+
 private fun buildLocalAsrModelMissingFeedback(
     context: Context,
     onGoDownload: () -> Unit,
@@ -1415,6 +1436,7 @@ private fun buildPlaybackErrorFeedback(
 private fun buildSessionDetailErrorFeedback(
     context: Context,
     @StringRes messageRes: Int,
+    detail: String? = null,
 ): AppFeedbackSheetState {
     val (severity, titleRes) = when (messageRes) {
         R.string.detail_message_blank_segment ->
@@ -1432,6 +1454,7 @@ private fun buildSessionDetailErrorFeedback(
         severity = severity,
         title = context.getString(titleRes),
         summary = context.getString(messageRes),
+        details = listOfNotNull(detail?.takeIf(String::isNotBlank)),
         dismissLabel = context.getString(R.string.feedback_action_got_it),
     )
 }

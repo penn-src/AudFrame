@@ -99,10 +99,11 @@ sealed interface SessionDetailUiEvent {
     data object RequestArchiveAudio : SessionDetailUiEvent
     data object DismissArchiveDialog : SessionDetailUiEvent
     data object ConfirmArchiveAudio : SessionDetailUiEvent
+    data object CancelPipeline : SessionDetailUiEvent
 }
 
 sealed interface SessionDetailUiEffect {
-    data class ShowMessage(@StringRes val messageRes: Int) : SessionDetailUiEffect
+    data class ShowMessage(@StringRes val messageRes: Int, val detail: String? = null) : SessionDetailUiEffect
     data object NavigateBack : SessionDetailUiEffect
     data class OpenExportDirectoryPicker(val requestId: String) : SessionDetailUiEffect
     data class ExportSucceeded(
@@ -140,4 +141,6 @@ interface SessionDetailDataSource {
     suspend fun exportToZip(sessionId: String, includeTranscript: Boolean): Result<ZipExportOutcome>
     suspend fun inspectArchiveAudio(sessionId: String): Result<SessionAudioInspection>
     suspend fun archiveSessionAudio(sessionId: String): Result<ArchiveAudioOutcome>
+    fun cancelPipeline(sessionId: String) = Unit
+    suspend fun restoreStatusAfterPipelineCancel(sessionId: String) = Unit
 }

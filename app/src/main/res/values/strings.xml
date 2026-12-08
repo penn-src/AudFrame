@@ -339,6 +339,8 @@
     <string name="detail_note_regenerate_title">选择纪要模板</string>
     <string name="detail_note_regenerate_body">100% 复用已完成的视觉解析与逐字稿，仅重新生成纪要。</string>
     <string name="detail_note_regenerating">正在重新生成纪要…</string>
+    <string name="detail_note_generating_in_progress">AI 纪要处理中…</string>
+    <string name="detail_pipeline_enqueued">已加入队列，等待网络或重试中…</string>
     <string name="detail_note_math_copy">复制 LaTeX</string>
     <string name="detail_note_math_copied">LaTeX 已复制到剪贴板</string>
     <string name="detail_note_photo_open">查看高清原图</string>

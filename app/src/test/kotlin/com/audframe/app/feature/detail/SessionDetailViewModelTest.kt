@@ -84,9 +84,20 @@ class SessionDetailViewModelTest {
         var edited: Pair<String, String>? = null
         override suspend fun updateTranscriptSegmentText(segmentId: String, newText: String) { edited = segmentId to newText }
         var analyzed: String? = null
+        var analyzePhotoResult: Result<MediaAnchor>? = null
+        var analyzePhotoException: Exception? = null
         override suspend fun analyzeSinglePhoto(sessionId: String, anchorId: String): Result<MediaAnchor> {
             analyzed = anchorId
-            return Result.success(analyzedPhoto.copy(id = anchorId, visionStatus = StepStatus.COMPLETED))
+            analyzePhotoException?.let { throw it }
+            return analyzePhotoResult ?: Result.success(analyzedPhoto.copy(id = anchorId, visionStatus = StepStatus.COMPLETED))
+        }
+        var cancelledPipelineSessionId: String? = null
+        var restoredStatusSessionId: String? = null
+        override fun cancelPipeline(sessionId: String) {
+            cancelledPipelineSessionId = sessionId
+        }
+        override suspend fun restoreStatusAfterPipelineCancel(sessionId: String) {
+            restoredStatusSessionId = sessionId
         }
         override suspend fun insertPhotoFromBytes(sessionId: String, offsetMs: Long, jpegBytes: ByteArray, rotationDegrees: Int): MediaAnchor =
             analyzedPhoto.copy(id = "p-new", offsetMs = offsetMs)
@@ -285,7 +296,7 @@ class SessionDetailViewModelTest {
 
         assertEquals(
             listOf<SessionDetailUiEffect>(
-                SessionDetailUiEffect.ShowMessage(R.string.detail_message_regenerate_failed),
+                SessionDetailUiEffect.ShowMessage(R.string.detail_message_regenerate_failed, "enqueue failed"),
             ),
             effects,
         )
@@ -641,6 +652,97 @@ class SessionDetailViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
         assertNull(vm.uiState.value.archiveConfirm)
         assertEquals(listOf(SessionDetailUiEffect.ArchiveBlocked(ArchiveBlockReason.NO_AUDIO_FILES)), effects)
+    }
+
+    @Test fun `analyzePhoto failure emits ShowMessage with sanitized detail`() = runTest(dispatcher) {
+        val factory = FakeFactory()
+        val vm = vm(factory)
+        val effects = mutableListOf<SessionDetailUiEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
+
+        vm.openSession("s1")
+        dispatcher.scheduler.advanceUntilIdle()
+        val source = factory.sources.getValue("s1")
+        source.analyzePhotoResult = Result.failure(
+            IllegalStateException("HTTP 401: invalid Bearer sk-secret-99887766"),
+        )
+
+        vm.onEvent(SessionDetailUiEvent.AnalyzePhoto("p1"))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.analyzingPhotoIds.isEmpty())
+        val firstEffect = effects.last() as SessionDetailUiEffect.ShowMessage
+        assertEquals(R.string.detail_message_photo_analysis_failed, firstEffect.messageRes)
+        assertEquals("HTTP 401: invalid Bearer [REDACTED]", firstEffect.detail)
+
+        source.analyzePhotoResult = null
+        source.analyzePhotoException = IllegalStateException("Network failure: SocketTimeoutException")
+        vm.onEvent(SessionDetailUiEvent.AnalyzePhoto("p1"))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val secondEffect = effects.last() as SessionDetailUiEffect.ShowMessage
+        assertEquals(R.string.detail_message_photo_analysis_failed, secondEffect.messageRes)
+        assertEquals("Network failure: SocketTimeoutException", secondEffect.detail)
+    }
+
+    @Test fun `qa failure emits ShowMessage with sanitized detail`() = runTest(dispatcher) {
+        val factory = FakeFactory()
+        val vm = vm(factory)
+        val effects = mutableListOf<SessionDetailUiEffect>()
+        backgroundScope.launch { vm.effects.collect { effects += it } }
+
+        vm.openSession("s1")
+        dispatcher.scheduler.advanceUntilIdle()
+        factory.sources.getValue("s1").qaResult = Result.failure(
+            IllegalStateException("HTTP 429: rate limit exceeded sk-test-12345678"),
+        )
+
+        vm.onEvent(SessionDetailUiEvent.UpdateQaInput("总结要点"))
+        vm.onEvent(SessionDetailUiEvent.SubmitQaQuestion)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val effect = effects.last() as SessionDetailUiEffect.ShowMessage
+        assertEquals(R.string.qa_failed, effect.messageRes)
+        assertEquals("HTTP 429: rate limit exceeded [REDACTED]", effect.detail)
+    }
+
+    @Test fun `cancel pipeline cancels work and restores processing status`() = runTest(dispatcher) {
+        val factory = FakeFactory()
+        val vm = vm(factory)
+
+        // Session with notes: PROCESSING -> COMPLETED
+        vm.openSession("s1")
+        val source1 = factory.sources.getValue("s1")
+        source1.detail.value = source1.detail.value!!.copy(
+            session = source1.detail.value!!.session.copy(status = SessionStatus.PROCESSING),
+        )
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.onEvent(SessionDetailUiEvent.CancelPipeline)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("s1", source1.cancelledPipelineSessionId)
+        assertEquals("s1", source1.restoredStatusSessionId)
+        assertEquals(SessionStatus.COMPLETED, vm.uiState.value.session?.status)
+
+        // Session without notes: PROCESSING -> RECORDED
+        vm.openSession("s2")
+        val source2 = factory.sources.getValue("s2")
+        source2.detail.value = SessionDetailSnapshot(
+            session = session.copy(id = "s2", status = SessionStatus.PROCESSING, activeNoteId = null),
+            notes = emptyList(),
+            segments = emptyList(),
+            anchors = emptyList(),
+            scenePresets = emptyList(),
+        )
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.onEvent(SessionDetailUiEvent.CancelPipeline)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("s2", source2.cancelledPipelineSessionId)
+        assertEquals("s2", source2.restoredStatusSessionId)
+        assertEquals(SessionStatus.RECORDED, vm.uiState.value.session?.status)
     }
 
 }

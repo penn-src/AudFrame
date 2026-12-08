@@ -24,7 +24,7 @@ class AiHttpResponse(val code: Int, val body: String)
  * of the provider's `error.message`.
  */
 class OpenAiHttp(
-    private val client: OkHttpClient,
+    internal val client: OkHttpClient,
     private val retryPolicy: RetryPolicy,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()

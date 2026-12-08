@@ -25,7 +25,9 @@ import com.audframe.core.ai.openai.OpenAiLlmClient
 import com.audframe.core.ai.openai.OpenAiVisionClient
 import com.audframe.core.ai.fake.FixtureAiClients
 import com.audframe.core.data.crypto.ApiKeyReadResult
+import com.audframe.core.data.db.AudFrameDatabase
 import com.audframe.core.data.settings.StoredAiSettings
+import com.audframe.core.domain.model.SessionStatus
 import com.audframe.core.domain.pipeline.PipelineProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -88,7 +90,22 @@ class ProcessSessionWorker(
             }
             when (outcome) {
                 PipelineOutcome.Completed -> Result.success(workDataOf(SessionPipelineWork.KEY_OUTCOME to "completed"))
-                PipelineOutcome.Retryable -> Result.retry()
+                is PipelineOutcome.Retryable -> when (
+                    val decision = resolveAndApplyWorkerRetryable(
+                        runAttemptCount = runAttemptCount,
+                        reason = outcome.reason,
+                        sessionId = sessionId,
+                        database = container.database,
+                    )
+                ) {
+                    WorkerRetryDecision.Retry -> Result.retry()
+                    is WorkerRetryDecision.Fail -> Result.failure(
+                        workDataOf(
+                            SessionPipelineWork.KEY_OUTCOME to "failed",
+                            SessionPipelineWork.KEY_ERROR to decision.reason,
+                        ),
+                    )
+                }
                 is PipelineOutcome.Failed -> Result.failure(
                     workDataOf(
                         SessionPipelineWork.KEY_OUTCOME to "failed",
@@ -244,4 +261,37 @@ class ProcessSessionWorker(
         const val LOCAL_SHERPA_ASR_MODEL = "sense-voice-int8"
         const val LOCAL_SHERPA_ASR_PROVIDER = "Sherpa-ONNX (本地离线)"
     }
+}
+
+private const val MAX_RETRYABLE_WORK_ATTEMPTS = 1
+private const val DEFAULT_RETRY_EXHAUSTED_REASON = "Network or upstream service timed out after retries"
+
+internal sealed interface WorkerRetryDecision {
+    data object Retry : WorkerRetryDecision
+    data class Fail(val reason: String) : WorkerRetryDecision
+}
+
+internal fun resolveWorkerRetryOrFail(
+    runAttemptCount: Int,
+    reason: String,
+): WorkerRetryDecision {
+    if (runAttemptCount < MAX_RETRYABLE_WORK_ATTEMPTS) {
+        return WorkerRetryDecision.Retry
+    }
+    return WorkerRetryDecision.Fail(
+        reason.trim().ifEmpty { DEFAULT_RETRY_EXHAUSTED_REASON },
+    )
+}
+
+internal suspend fun resolveAndApplyWorkerRetryable(
+    runAttemptCount: Int,
+    reason: String,
+    sessionId: String,
+    database: AudFrameDatabase,
+): WorkerRetryDecision {
+    val decision = resolveWorkerRetryOrFail(runAttemptCount, reason)
+    if (decision is WorkerRetryDecision.Fail) {
+        database.sessionDao().updateStatus(sessionId, SessionStatus.FAILED.name)
+    }
+    return decision
 }

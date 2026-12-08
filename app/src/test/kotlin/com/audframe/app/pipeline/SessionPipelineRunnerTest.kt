@@ -371,11 +371,59 @@ class SessionPipelineRunnerTest {
     fun retryableFailureReturnsRetryableOutcomeWithoutMarkingSessionFailed() = runBlocking {
         seedSession()
         clients.asrFailure = com.audframe.core.ai.http.AiClientException(
-            com.audframe.core.ai.http.AiErrorType.RETRYABLE_SERVER, 503, "down",
+            com.audframe.core.ai.http.AiErrorType.RETRYABLE_SERVER,
+            503,
+            "HTTP 503: upstream down with Bearer sk-secret-12345678",
         )
         val outcome = runner.runFullPipeline("s1")
         assertTrue(outcome is PipelineOutcome.Retryable)
+        val retryable = outcome as PipelineOutcome.Retryable
+        assertTrue("reason should keep sanitized cause: ${retryable.reason}", retryable.reason.contains("503"))
+        assertFalse("reason must redact secrets: ${retryable.reason}", retryable.reason.contains("sk-secret-12345678"))
         assertNotFailed(database.sessionDao().getById("s1")!!.toDomain().status)
+    }
+
+    @Test
+    fun visionFailurePrioritizesNonRetryableOverRetryableTimeout() = runBlocking {
+        seedSession()
+        val retryablePhotoClient = object : VisionClient {
+            override suspend fun analyzePhoto(
+                imageFilePath: String,
+                systemPrompt: String,
+                contextHint: String?,
+            ): Result<VisionResponse> {
+                return when {
+                    imageFilePath.contains("p0") -> Result.failure(
+                        com.audframe.core.ai.http.AiClientException(
+                            com.audframe.core.ai.http.AiErrorType.RETRYABLE_NETWORK,
+                            null,
+                            "Network failure: SocketTimeoutException",
+                        ),
+                    )
+                    imageFilePath.contains("p1") -> Result.failure(
+                        com.audframe.core.ai.http.AiClientException(
+                            com.audframe.core.ai.http.AiErrorType.NON_RETRYABLE_BAD_REQUEST,
+                            400,
+                            "HTTP 400: invalid image payload",
+                        ),
+                    )
+                    else -> clients.analyzePhoto(imageFilePath, systemPrompt, contextHint)
+                }
+            }
+        }
+        val localRunner = SessionPipelineRunner(
+            database = database,
+            searchIndexSynchronizer = synchronizer,
+            clients = PipelineClients(retryablePhotoClient, clients, clients),
+            clock = { fixedClock.incrementAndGet().toLong() },
+        )
+
+        val outcome = localRunner.runFullPipeline("s1")
+
+        assertTrue("non-retryable 400 must win over timeout, got $outcome", outcome is PipelineOutcome.Failed)
+        val failed = outcome as PipelineOutcome.Failed
+        assertTrue(failed.reason.contains("400"))
+        assertEquals(SessionStatus.FAILED, database.sessionDao().getById("s1")!!.toDomain().status)
     }
 
     @Test
